@@ -14,7 +14,7 @@
 <script>
 try {
   var s = JSON.parse(localStorage.getItem('ddtl.settings') || '{}');
-  document.documentElement.dataset.theme = s.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  document.documentElement.dataset.theme = s.theme === 'dark' ? 'dark' : 'light';   // light unless you picked dark
   document.documentElement.dataset.size = s.size || 'm';
   if (document.documentElement.dataset.theme === 'dark') document.querySelector('meta[name=theme-color]').content = '#151A24';
   document.documentElement.dataset.style = s.style === 'bubble' || s.style === 'outline' ? s.style : 'tile';
@@ -411,9 +411,9 @@ dialog input[type=text]:focus, dialog select:focus { border-color: var(--accent)
 
 /* ---------- wide screens: the word panel sits beside the board instead of over it ---------- */
 @media (min-width: 980px) {
-  .main { grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: stretch; }
+  .main { grid-template-columns: minmax(0, 1fr) var(--panel-w); gap: 16px; align-items: stretch; }
   /* header shares the board's columns, so the title can sit dead center over the board while the logo stays left */
-  .top { display: grid; grid-template-columns: minmax(0, 1fr) 340px; column-gap: 16px; }
+  .top { display: grid; grid-template-columns: minmax(0, 1fr) var(--panel-w); column-gap: 16px; }
   .brand { grid-area: 1 / 1; justify-self: start; }
   .title-wrap { grid-area: 1 / 1; justify-self: center; max-width: 100%; }
   .roster { grid-area: 1 / 1; justify-self: end; margin: 0; }
@@ -431,10 +431,26 @@ dialog input[type=text]:focus, dialog select:focus { border-color: var(--accent)
   .pe-text { text-align: center; max-width: 15em; }
   .pool { flex: 1 1 0; min-height: 0; max-height: none; }
   /* "Medium" words grow and shrink so the whole board fits the height of the window */
-  html[data-size=m] {
-    --gap: 6px; --chip-h: clamp(38px, calc((100vh - 152px) / var(--rows, 7) - 27px), 96px); --chip-fs: calc(var(--chip-h) * .44);   /* big words: this gets shown on streams */
-    --label-w: clamp(98px, calc(var(--chip-h) * 1.9), 170px);
-  }
+  /* The board always fits the window: it uses the full width, rows share the height, and the words shrink
+     (--fit, set by fitBoard in the script) when a tier fills up, instead of pushing tiers off the screen. */
+  #app { max-width: none; height: 100vh; display: flex; flex-direction: column; --panel-w: clamp(320px, 22vw, 420px); }
+  .main { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .col { display: flex; flex-direction: column; min-height: 0; }
+  .board { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  #rows { flex: 1 1 auto; min-height: 0; }
+  #rows .tier { flex: 1 1 0; }
+  #rows .row-ctl { contain: size; width: 37px; min-height: 0; overflow: hidden; }            /* the up / options / down buttons squeeze, so they never force a row taller */
+  #rows .row-ctl button { flex: 0 1 24px; min-height: 0; }
+  .add-tier { flex: none; }
+  html[data-size=s] { --gap: 5px; --chip-h: calc(38px * var(--fit, 1)); --chip-fs: calc(15px * var(--fit, 1)); --label-w: clamp(72px, 6vw, 110px); }
+  html[data-size=m] { --gap: 6px; --chip-h: calc(46px * var(--fit, 1)); --chip-fs: calc(19px * var(--fit, 1)); --label-w: clamp(84px, 7vw, 130px); }
+  html[data-size=l] { --gap: 8px; --chip-h: calc(60px * var(--fit, 1)); --chip-fs: calc(25px * var(--fit, 1)); --label-w: clamp(96px, 8vw, 150px); }
+  #rows .tier-name { font-size: clamp(22px, 4.4vh, 44px); }
+  #rows .tier-label[data-len=m] .tier-name { font-size: clamp(15px, 2.6vh, 26px); }
+  #rows .tier-label[data-len=l] .tier-name { font-size: clamp(12px, 2vh, 20px); }
+  /* last resort, when even the smallest words can't fit: let the page scroll again */
+  body.overflowing #app { height: auto; min-height: 100vh; }
+  body.overflowing .main { grid-template-rows: auto; }
 }
 
 /* ---------- locked by the host (guests only) ---------- */
@@ -941,6 +957,24 @@ function syncZone(zone, ids) {
 }
 const zoneEl = z => z === 'pool' ? poolEl : (tierEls.get(z) || {})._zone;
 
+/** Wide screens: shrink the words just enough that every tier stays on screen. Runs after anything that changes the board. */
+const WIDE = matchMedia('(min-width: 980px)');
+function fitBoard() {
+  const root = document.documentElement;
+  document.body.classList.remove('overflowing');
+  if (!WIDE.matches) { root.style.removeProperty('--fit'); return; }
+  // Measured from the rows' own laid-out heights, so tiles that are mid-glide (moved by an animation) can't throw it off.
+  // (Top of the first row to bottom of the last: one measurement, so per-row rounding can't add up to a false "too tall".)
+  const fits = () => { const a = rowsEl.firstElementChild, z = rowsEl.lastElementChild; return !a || z.offsetTop + z.offsetHeight - a.offsetTop <= rowsEl.clientHeight + 2; };
+  root.style.setProperty('--fit', '1');
+  if (fits()) return;
+  let lo = .5, hi = 1;                                         // lo = smallest we go; find the largest size that fits
+  for (let i = 0; i < 7; i++) { const mid = (lo + hi) / 2; root.style.setProperty('--fit', mid.toFixed(3)); if (fits()) lo = mid; else hi = mid; }
+  root.style.setProperty('--fit', lo.toFixed(3));
+  if (!fits()) document.body.classList.add('overflowing');
+}
+let fitRaf = 0;
+addEventListener('resize', () => { cancelAnimationFrame(fitRaf); fitRaf = requestAnimationFrame(fitBoard); });
 function render(animate) {
   const focusId = document.activeElement && document.activeElement.classList.contains('chip') ? document.activeElement.dataset.id : null;
   const run = () => {
@@ -965,7 +999,8 @@ function render(animate) {
       }
     }
   };
-  if (animate && !REDUCED) flip(run); else run();
+  const runFit = () => { run(); fitBoard(); };
+  if (animate && !REDUCED) flip(runFit); else runFit();
 
   const total = Object.keys(doc.items).length;
   $('#poolEmpty').hidden = doc.pool.length > 0;
@@ -1487,7 +1522,7 @@ function openMainMenu() {
     h('hr'),
     h('h4', {}, 'Word size'),
     h('div', { class: 'seg' }, [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']].map(([k, label]) =>
-      h('button', { type: 'button', 'aria-pressed': String(settings.size === k), onclick: () => { settings.size = k; saveSettings(); document.documentElement.dataset.size = k; closePop(); net.afterRender(); } }, label))),
+      h('button', { type: 'button', 'aria-pressed': String(settings.size === k), onclick: () => { settings.size = k; saveSettings(); document.documentElement.dataset.size = k; closePop(); fitBoard(); net.afterRender(); } }, label))),
     h('h4', {}, 'Tier colors'),
     h('div', { class: 'seg' }, [['mixed', 'Mixed'], ['gradient', 'Gradient']].map(([k, label]) =>
       h('button', { type: 'button', 'aria-pressed': String(tierScheme() === k), onclick: () => { closePop(); recolorTiers(k); } }, label))),
@@ -1542,7 +1577,7 @@ function renderStyleSeg() {
 function setStyle(k) {
   if (settings.style === k) return;
   settings.style = k; saveSettings();
-  const apply = () => { document.documentElement.dataset.style = k; };
+  const apply = () => { document.documentElement.dataset.style = k; fitBoard(); };
   if (REDUCED) apply(); else flip(apply);
   renderStyleSeg(); net.afterRender();
 }
@@ -1604,7 +1639,7 @@ function setTheme(t) {
   $('#btnTheme').innerHTML = t === 'dark' ? ICON.sun : ICON.moon;
   $('#btnTheme').title = t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
 }
-function setFocusMode(on) { document.body.classList.toggle('focus', on); $('#exitFocus').hidden = !on; closePop(); net.afterRender(); }
+function setFocusMode(on) { document.body.classList.toggle('focus', on); $('#exitFocus').hidden = !on; closePop(); fitBoard(); net.afterRender(); }
 $('#btnTheme').addEventListener('click', () => setTheme(curTheme() === 'dark' ? 'light' : 'dark'));
 $('#btnUndo').innerHTML = ICON.undo; $('#btnRedo').innerHTML = ICON.redo; $('#btnMenu').innerHTML = ICON.dots;
 trashEl.innerHTML = ICON.trash + '<span>Drop here to remove</span>';
@@ -2245,7 +2280,7 @@ renderSwatches();
 renderStyleSeg();
 render(false);
 net.boot();
-if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => net.afterRender());
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { fitBoard(); net.afterRender(); });
 })();
 </script>
 </body>
